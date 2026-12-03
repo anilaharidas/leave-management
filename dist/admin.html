@@ -371,7 +371,15 @@ let DB=blankDB(), ME=null, NEEDS_SETUP=false, EMAIL_ENABLED=false, BOOTING=true;
 let gateMode=new URLSearchParams(location.search).get('reset')?'reset':'login';
 let gateMsg='';
 function todayISO(){const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`}
-async function api(method,url,body){
+/* a second click while the same change is still being saved joins the first one instead of sending it again */
+const inFlight=new Map();
+function api(method,url,body){
+  if(method==='GET')return send(method,url,body);
+  const key=method+' '+url+' '+JSON.stringify(body);
+  if(!inFlight.has(key))inFlight.set(key,send(method,url,body).finally(()=>inFlight.delete(key)));
+  return inFlight.get(key);
+}
+async function send(method,url,body){
   let r;
   try{r=await fetch(url,{method,credentials:'same-origin',headers:{'content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)})}
   catch(e){const err=new Error('Can’t reach the server. Check your connection and try again.');err.status=0;throw err}
@@ -1102,7 +1110,7 @@ function vReportPreview(){
       return `<div class="card" style="padding:12px 14px;${bad?'border-color:var(--red)':''}"><div class="row" style="margin-bottom:8px"><div style="flex:1;min-width:0"><b style="font-size:14px">${esc(p.name)}</b><br><small style="color:var(--mute)">Code ${esc(p.code)}${p.dept?' · '+esc(p.dept):''} · ${p.days.filter(d=>d.s==='present'||d.s==='half_day').length} days present</small></div><span class="tag ${bad?'urgent':b[0]}" style="flex:none">${bad?'Duplicate':b[1]}</span></div>
         <select class="in" onchange="setMatch(${i},this.value)"><option value="">— Skip this person —</option>${act.map(e=>`<option value="${e.id}" ${r.match[i]===e.id?'selected':''}>${esc(e.name)} (${esc(e.id)})</option>`).join('')}</select></div>`}).join('')}
     <div class="row" style="margin-top:8px"><button class="btn line" onclick="pendRep=null;render()">Cancel</button>
-      <button class="btn" ${sm.records&&!sm.dups.length?'':'disabled style="opacity:.5"'} onclick="confirmReport()">Import ${sm.records} record${sm.records===1?'':'s'}</button></div></div>`;
+      <button class="btn" ${sm.records&&!sm.dups.length&&!r.busy?'':'disabled style="opacity:.5"'} onclick="confirmReport()">${r.busy?'Importing…':`Import ${sm.records} record${sm.records===1?'':'s'}`}</button></div></div>`;
 }
 function deleteImport(id){
   const i=imports.find(x=>x.id===id);if(!i)return;
@@ -1120,14 +1128,15 @@ async function doDeleteImport(id){
   }catch(err){closeSheet();toast(err.message)}
 }
 async function confirmReport(){
-  const r=pendRep;if(!r)return;
+  const r=pendRep;if(!r||r.busy)return;
   const people=r.rep.people.map((p,i)=>({code:p.code,name:p.name,emp:r.match[i]||'',days:p.days})).filter(p=>p.emp);
+  r.busy=true;render();
   try{
     const res=await api('POST','/api/attendance/report',{file:r.file,cutoff:r.cutoff,people});
     pendRep=null;await loadState();render();
     toast(`${res.id}: ${res.records} records saved for ${res.people} people`);
     if(res.errors&&res.errors.length)setTimeout(()=>toast(`${res.errors.length} rows were skipped`),3300);
-  }catch(err){toast(err.message)}
+  }catch(err){r.busy=false;render();toast(err.message)}
 }
 
 async function confirmImport(){
@@ -1224,7 +1233,11 @@ function vOrg(){
 /* =============== reports =============== */
 function monthStats(list){
   const c={present:0,late:0,absent:0,half_day:0,wfh:0,leave:0};
-  list.forEach(e=>Object.keys(att).filter(k=>k.startsWith(e.id+'|'+TODAY.slice(0,7))).forEach(k=>{c[att[k].s]++}));
+  const hol=new Set(holidays.map(h=>h.d));
+  list.forEach(e=>Object.keys(att).filter(k=>k.startsWith(e.id+'|'+TODAY.slice(0,7))).forEach(k=>{
+    const ds=k.slice(-10),w=P(ds).getDay(),s=att[k].s;
+    if(w!==0&&w!==6&&!hol.has(ds)&&s in c)c[s]++;          // only working days count; “weekly off” records are not a status here
+  }));
   const t=Object.values(c).reduce((a,b)=>a+b,0);
   return {c,t,rate:t?Math.round((c.present+c.late+c.wfh+c.half_day)/t*100):0};
 }
@@ -1239,7 +1252,7 @@ function vReportsOverview(sw){
   const all=monthStats(act);
   const list=act.filter(e=>repTeam==='All'||e.team===repTeam);
   return `<header class="top"><div class="t"><small>${new Date().toLocaleDateString('en-GB',{month:'long',year:'numeric'})}</small><h1>Reports</h1></div><button class="btn sm hdr-actions" onclick="exportReport()">Export CSV</button></header>
-  ${sw}<div class="kpis"><div class="kpi g"><small>Attendance rate</small><b>${all.rate}%</b></div>
+  ${sw}<div class="kpis"><div class="kpi g"><small>Attendance rate</small><b>${all.t?all.rate+'%':'–'}</b></div>
    <div class="kpi"><small>Absent days</small><b style="color:var(--red)">${all.c.absent}</b></div>
    <div class="kpi"><small>Leave days</small><b style="color:var(--brand)">${all.c.leave}</b></div>
    <div class="kpi"><small>WFH days</small><b style="color:var(--plum)">${all.c.wfh}</b></div></div>

@@ -309,7 +309,15 @@ let DB=blankDB(), ME=null, NEEDS_SETUP=false, EMAIL_ENABLED=false, BOOTING=true;
 let gateMode=new URLSearchParams(location.search).get('reset')?'reset':'login';
 let gateMsg='';
 function todayISO(){const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`}
-async function api(method,url,body){
+/* a second click while the same change is still being saved joins the first one instead of sending it again */
+const inFlight=new Map();
+function api(method,url,body){
+  if(method==='GET')return send(method,url,body);
+  const key=method+' '+url+' '+JSON.stringify(body);
+  if(!inFlight.has(key))inFlight.set(key,send(method,url,body).finally(()=>inFlight.delete(key)));
+  return inFlight.get(key);
+}
+async function send(method,url,body){
   let r;
   try{r=await fetch(url,{method,credentials:'same-origin',headers:{'content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)})}
   catch(e){const err=new Error('Can’t reach the server. Check your connection and try again.');err.status=0;throw err}

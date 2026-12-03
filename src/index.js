@@ -424,6 +424,12 @@ app.get('/api/state', requireUser, async (c) => {
        ORDER BY h.id`).bind(...reqBinds).all()).results;
   }
   out.reqs = buildRequests(reqRows, hist);
+  if (!hasRole(u, 'admin')) {
+    // the manager's own requests are included for their dates only; the reason and history stay private
+    const team = new Set(rows.filter((r) => r.manager_id === u.id).map((r) => r.id));
+    const full = new Set(reqRows.filter((r) => r.employee_id === u.id || r.approver_id === u.id || team.has(r.employee_id)).map((r) => r.request_no));
+    out.reqs.forEach((q) => { if (!full.has(q.no)) { q.reason = ''; q.rej = null; q.hist = []; } });
+  }
   return c.json(out);
 });
 
@@ -602,7 +608,7 @@ app.put('/api/employees/:code', ...admin, async (c) => {
   if (!v.active || pw) stmts.push(db.prepare('DELETE FROM sessions WHERE employee_id = ?').bind(cur.id));
   if ((!v.active || !v.roles.includes('manager')) && hasRole(cur, 'manager')) {
     // they can no longer approve: hand their pending approvals to their own manager, or else another admin
-    const fallback = await db.prepare(`SELECT id FROM employees WHERE role = 'admin' AND is_active = 1 AND id <> ? ORDER BY id LIMIT 1`).bind(cur.id).first();
+    const fallback = await db.prepare(`SELECT id FROM employees WHERE role = 'admin' AND (',' || roles || ',') LIKE '%,manager,%' AND is_active = 1 AND id <> ? ORDER BY id LIMIT 1`).bind(cur.id).first();
     const newApprover = v.managerId || (fallback && fallback.id) || null;
     if (newApprover) {
       stmts.push(db.prepare(`UPDATE requests SET approver_id = ? WHERE approver_id = ? AND status = 'Pending' AND employee_id <> ?`).bind(newApprover, cur.id, newApprover));
@@ -660,6 +666,7 @@ app.post('/api/teams/rename', ...admin, async (c) => {
   const db = c.env.DB, u = c.get('user'), b = await c.req.json();
   const old = str(b.old, 100), name = str(b.name, 100);
   if (!name) throw bad('Team name is required.');
+  if (!(await db.prepare('SELECT 1 FROM teams WHERE name = ?').bind(old).first())) throw new HttpError(404, 'Team not found. Refresh the page.');
   if (await db.prepare('SELECT 1 FROM teams WHERE LOWER(name) = LOWER(?) AND name <> ?').bind(name, old).first()) throw bad('A team with this name already exists.');
   await db.batch([db.prepare('UPDATE teams SET name = ? WHERE name = ?').bind(name, old), logStmt(db, u.id, 'Team renamed', `${old} → ${name}`)]);
   return c.json({ ok: true });
@@ -740,6 +747,7 @@ app.post('/api/holidays', ...admin, async (c) => {
   if (!validDate(d) || !n) throw bad('Date and name are required.');
   const clash = await db.prepare('SELECT name FROM holidays WHERE date = ? AND date <> ?').bind(d, old || '').first();
   if (clash) throw bad(`${d} already has a holiday: ${clash.name}.`);
+  if (old && !(await db.prepare('SELECT 1 FROM holidays WHERE date = ?').bind(old).first())) throw new HttpError(404, 'Holiday not found. Refresh the page.');
   if (old) await db.batch([db.prepare('UPDATE holidays SET date = ?, name = ? WHERE date = ?').bind(d, n, old), logStmt(db, u.id, 'Holiday updated', `${n} · ${d}`)]);
   else await db.batch([db.prepare('INSERT INTO holidays (date, name) VALUES (?, ?)').bind(d, n), logStmt(db, u.id, 'Holiday added', `${n} · ${d}`)]);
   return c.json({ ok: true });
