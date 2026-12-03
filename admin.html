@@ -347,6 +347,11 @@ nav .sidelink+.sidelink{margin-top:0}
 .xr-list{max-height:240px;overflow-y:auto;border:1.5px solid var(--line);border-radius:13px;margin-top:8px;padding:4px 10px}
 .xr-row{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line);font-size:14px;cursor:pointer}
 .xr-row:last-child{border:none}.xr-row input{width:18px;height:18px;flex:none;accent-color:var(--brand)}.xr-row span{flex:1}.xr-row small{color:var(--mute)}
+.xr-date{cursor:pointer;caret-color:transparent}
+.xr-prev .tablewrap{max-height:430px;overflow:auto;margin-top:10px}
+.xr-prev th{position:sticky;top:0;background:var(--card);z-index:1}
+@media(max-width:480px){.xr-prev th,.xr-prev td{padding-left:9px;padding-right:9px;font-size:12.5px}}
+.xr-nav{display:flex;gap:8px;align-items:center;margin-top:12px}.xr-nav select{flex:1;min-width:0}.xr-nav .xr-chip{flex:none;padding:10px 14px}.xr-nav .xr-chip:disabled{opacity:.4;cursor:default}
 </style>
 </head>
 <body>
@@ -1469,7 +1474,7 @@ function vCalReport(){
 
 /* =============== CSV attendance report: Date, Name, Day, Hours for a chosen date range =============== */
 const XR_WFH_HOURS=8;          // the app has no punch times for work from home, so a WFH day counts as this many hours
-let xr={from:TODAY.slice(0,8)+'01',to:TODAY,team:'All',skip:new Set()};
+let xr={from:TODAY.slice(0,8)+'01',to:TODAY,team:'All',skip:new Set(),page:0};
 const xrPool=()=>emps.filter(e=>e.active&&(xr.team==='All'||e.team===xr.team)).sort((a,b)=>a.name.localeCompare(b.name));
 const xrPicked=()=>xrPool().filter(e=>!xr.skip.has(e.id));
 function xrDays(){
@@ -1530,17 +1535,27 @@ function xrRows(days,people,max){
   for(const e of people)for(const ds of days){out.push(xrRow(C,e,ds));if(max&&out.length>=max)return out}
   return out;
 }
+/* the report as it will be in the file, one employee at a time */
+function xrPreview(days,people){
+  const i=xr.page=Math.max(0,Math.min(xr.page,people.length-1));
+  const rows=xrRows(days,[people[i]]);
+  return `<div class="xr-prev"><div class="sec" style="margin-top:14px"><h2 style="font-size:16px">Preview</h2></div>
+    <div class="xr-nav" style="margin-top:0"><button class="xr-chip" aria-label="Previous employee" ${i?'':'disabled'} onclick="xrShow(${i-1})">‹ Prev</button>
+      <select class="in" aria-label="Employee to preview" onchange="xrShow(+this.value)">${people.map((e,n)=>`<option value="${n}" ${n===i?'selected':''}>${n+1}. ${esc(e.name)}</option>`).join('')}</select>
+      <button class="xr-chip" aria-label="Next employee" ${i<people.length-1?'':'disabled'} onclick="xrShow(${i+1})">Next ›</button></div>
+    <div class="tablewrap"><table><tr><th>Date</th><th>Name</th><th>Day</th><th>Hours</th></tr>${rows.map(r=>`<tr>${r.map(v=>`<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</table></div>
+    <small style="color:var(--mute);display:block;margin-top:6px">Employee ${i+1} of ${people.length} · ${days.length*people.length} rows in the file.</small></div>`;
+}
+function xrShow(i){xr.page=i;xrRefresh()}
 function xrOutput(){
   const days=xrDays();
   if(!days)return `<div class="card"><div class="err" style="margin-top:0">Choose a start date and an end date, with the end on or after the start and no more than one year apart.</div></div>`;
   const c=xrCounts(days),people=xrPicked(),total=days.length*people.length;
   const A=xrAtt();
-  const preview=people.length&&A.att?xrRows(days,people,8):[];
   return `<div class="kpis" style="grid-template-columns:repeat(3,1fr)"><div class="kpi g"><small>Working days</small><b>${c.working}</b></div><div class="kpi"><small>Holidays</small><b style="color:var(--red)">${c.holiday}</b></div><div class="kpi"><small>Weekend days</small><b style="color:var(--mute)">${c.weekend}</b></div></div>
   ${c.list.length?`<div class="card"><b style="font-size:14px">Holidays in this range</b>${c.list.map(h=>`<div class="kv"><span>${fmt(h.d,{weekday:'short',day:'numeric',month:'short',year:'numeric'})}</span><b>${esc(h.n)}${h.we?' (on a weekend)':''}</b></div>`).join('')}</div>`:''}
   ${!A.att?(A.err?`<div class="card"><div class="err" style="margin-top:0">Couldn’t load attendance for these dates: ${esc(A.err)}</div></div>`:'<div class="card" style="color:var(--mute)">Loading attendance for these dates…</div>'):''}
-  ${!A.att?'':preview.length?`<div class="sec" style="margin-top:14px"><h2 style="font-size:16px">Preview</h2></div><div class="tablewrap"><table><tr><th>Date</th><th>Name</th><th>Day</th><th>Hours</th></tr>${preview.map(r=>`<tr>${r.map(v=>`<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</table></div>
-  <small style="color:var(--mute);display:block;margin-top:6px">Showing ${preview.length} of ${total} rows.</small>`:'<div class="empty">Choose at least one employee.</div>'}
+  ${!A.att?'':people.length?xrPreview(days,people):'<div class="empty">Choose at least one employee.</div>'}
   <button class="btn" ${total&&A.att?'':'disabled style="opacity:.5"'} onclick="xrDownload()">Download CSV</button>`;
 }
 function xrRefresh(){const o=$('#xrOut');if(o)o.innerHTML=xrOutput();const n=$('#xrN');if(n)n.textContent=xrPicked().length}
@@ -1554,6 +1569,13 @@ function xrPreset(k){
 }
 function xrToggle(id,on){if(on)xr.skip.delete(id);else xr.skip.add(id);xrRefresh()}
 function xrAll(on){xrPool().forEach(e=>{if(on)xr.skip.delete(e.id);else xr.skip.add(e.id)});render()}
+/* the dates are picked from a calendar: a click or Enter opens it, typing is ignored */
+function xrCal(el){try{el.showPicker()}catch(e){}}
+function xrKey(ev,el){
+  if(ev.key==='Tab'||ev.key==='Escape')return;
+  ev.preventDefault();
+  if(ev.key==='Enter'||ev.key===' ')xrCal(el);
+}
 function xrDownload(){
   const days=xrDays(),people=xrPicked();
   if(!days||!people.length)return toast('Choose the dates and at least one employee.');
@@ -1570,7 +1592,7 @@ function xrDownload(){
 function vCsvReport(){
   const pool=xrPool();
   return `<div class="cols"><div>
-  <div class="card"><div class="two"><div><label class="f" style="margin-top:0">Start date</label><input class="in" type="date" value="${xr.from}" onchange="xrSet('from',this.value)"></div><div><label class="f" style="margin-top:0">End date</label><input class="in" type="date" value="${xr.to}" onchange="xrSet('to',this.value)"></div></div>
+  <div class="card"><div class="two"><div><label class="f" style="margin-top:0">Start date</label><input class="in xr-date" type="date" aria-label="Start date" value="${xr.from}" onclick="xrCal(this)" onkeydown="xrKey(event,this)" onpaste="return false" onchange="xrSet('from',this.value)"></div><div><label class="f" style="margin-top:0">End date</label><input class="in xr-date" type="date" aria-label="End date" value="${xr.to}" onclick="xrCal(this)" onkeydown="xrKey(event,this)" onpaste="return false" onchange="xrSet('to',this.value)"></div></div>
     <div class="xr-chips"><button class="xr-chip" onclick="xrPreset('month')">This month</button><button class="xr-chip" onclick="xrPreset('last')">Last month</button><button class="xr-chip" onclick="xrPreset('7')">Last 7 days</button><button class="xr-chip" onclick="xrPreset('30')">Last 30 days</button></div>
     <label class="f">Team</label><select class="in" aria-label="Team" onchange="xrSet('team',this.value)"><option value="All">All teams</option>${teams.map(t=>`<option ${xr.team===t?'selected':''}>${esc(t)}</option>`).join('')}</select>
     <label class="f">Employees <small style="color:var(--mute);font-weight:500">· <span id="xrN">${xrPicked().length}</span> selected</small></label>
