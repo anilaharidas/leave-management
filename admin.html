@@ -342,6 +342,11 @@ nav .sidelink+.sidelink{margin-top:0}
 .rday .ev{flex:1;display:flex;flex-direction:column;gap:5px;justify-content:center}
 .rday.wkd{padding:6px 0;opacity:.8}
 .rbar .tools{display:flex;gap:8px}
+.xr-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.xr-chip{border:1.5px solid var(--line);background:var(--card);color:var(--ink);font:inherit;font-size:12.5px;font-weight:600;padding:6px 12px;border-radius:99px;cursor:pointer}
+.xr-list{max-height:240px;overflow-y:auto;border:1.5px solid var(--line);border-radius:13px;margin-top:8px;padding:4px 10px}
+.xr-row{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line);font-size:14px;cursor:pointer}
+.xr-row:last-child{border:none}.xr-row input{width:18px;height:18px;flex:none;accent-color:var(--brand)}.xr-row span{flex:1}.xr-row small{color:var(--mute)}
 </style>
 </head>
 <body>
@@ -1219,8 +1224,9 @@ function monthStats(list){
   return {c,t,rate:t?Math.round((c.present+c.late+c.wfh+c.half_day)/t*100):0};
 }
 function vReports(){
-  const sw=`<div class="seg" style="margin-bottom:6px"><button class="${rptView==='cal'?'on':''}" onclick="setRptView('cal')">Calendar report</button><button class="${rptView==='overview'?'on':''}" onclick="setRptView('overview')">Overview</button></div>`;
-  if(rptView==='cal')return `<header class="top"><div class="t"><small>Monthly, weekly and daily</small><h1>Attendance summary</h1></div></header>${sw}${vCalReport()}`;
+  const sw=`<div class="seg" style="margin-bottom:6px"><button class="${rptView==='cal'?'on':''}" onclick="setRptView('cal')">Calendar report</button><button class="${rptView==='overview'?'on':''}" onclick="setRptView('overview')">Overview</button><button class="${rptView==='csv'?'on':''}" onclick="setRptView('csv')">CSV report</button></div>`;
+  if(rptView==='csv')return `<header class="top"><div class="t"><small>Pick the dates and download</small><h1>Attendance CSV report</h1></div></header>${sw}${vCsvReport()}`;
+  if(rptView==='cal')return `<header class="top"><div class="t"><small>Monthly, weekly and daily</small><h1>Attendance summary</h1></div></header>${vCalReport().replace('<div class="rbar">','<div class="rbar">'+sw)}`;
   return vReportsOverview(sw);
 }
 function vReportsOverview(sw){
@@ -1274,7 +1280,7 @@ function rptCtx(){
 }
 /* what happened to one person on one date: holiday > weekend/weekly off > leave > work from home > uploaded attendance */
 function dayState(C,e,ds){
-  const dow=P(ds).getDay(), h=C.hol[ds], rec=RP.att()[e.id+'|'+ds]||null;
+  const dow=P(ds).getDay(), h=C.hol[ds], rec=(C.att||RP.att())[e.id+'|'+ds]||null;
   if(h)return {k:'hol',n:h,rec};
   if(dow===0||dow===6||(rec&&rec.s==='weekoff'))return {k:'we',rec};
   const reqs=(C.rq[e.id]||[]).filter(r=>ds>=r.from&&ds<=r.to);
@@ -1459,6 +1465,119 @@ function vCalReport(){
   <div class="rleg"><span class="rk-hol">Holiday</span><span class="rk-we">Weekend</span><span class="rk-leave">Leave</span><span class="rk-wfh">Work from home</span><span class="rk-pres">Present</span><span class="rk-miss">Missing</span><span class="rk-nodata">No data</span></div>
   ${people.length?list:'<div class="card" style="text-align:center;color:var(--mute)">Nobody to show here yet.</div>'}
   <p style="color:var(--mute);font-size:12px;text-align:center;margin:14px 0">Missing = marked absent with no approved leave or WFH. No data = nothing uploaded for that day. Tap a date for details${people.length===1?'':', or a name in the weekly view to show just that person'}.</p>`;
+}
+
+/* =============== CSV attendance report: Date, Name, Day, Hours for a chosen date range =============== */
+const XR_WFH_HOURS=8;          // the app has no punch times for work from home, so a WFH day counts as this many hours
+let xr={from:TODAY.slice(0,8)+'01',to:TODAY,team:'All',skip:new Set()};
+const xrPool=()=>emps.filter(e=>e.active&&(xr.team==='All'||e.team===xr.team)).sort((a,b)=>a.name.localeCompare(b.name));
+const xrPicked=()=>xrPool().filter(e=>!xr.skip.has(e.id));
+function xrDays(){
+  if(!xr.from||!xr.to||xr.to<xr.from)return null;
+  const out=[];for(let d=xr.from;d<=xr.to;d=rAdd(d,1)){out.push(d);if(out.length>366)return null}
+  return out;
+}
+function xrCounts(days){
+  const hol={};holidays.forEach(h=>{hol[h.d]=h.n});
+  const c={working:0,weekend:0,holiday:0,list:[]};
+  days.forEach(ds=>{
+    const w=P(ds).getDay(), we=w===0||w===6;
+    if(hol[ds])c.list.push({d:ds,n:hol[ds],we});
+    if(we)c.weekend++;else if(hol[ds])c.holiday++;else c.working++;
+  });
+  return c;
+}
+function xrHours(rec){
+  if(!rec||!rec.in||!rec.out)return '';
+  const [h1,m1]=rec.in.split(':').map(Number),[h2,m2]=rec.out.split(':').map(Number),t=(h2*60+m2)-(h1*60+m1);
+  return t>0?(t/60).toFixed(2):'';
+}
+/* only approved requests count here; a pending request is not leave or WFH yet */
+/* the page already holds recent attendance; older periods are fetched from the server for the chosen dates */
+let xrOld={key:'',att:null,src:null,busy:'',errKey:'',err:''};
+function xrAtt(){
+  if(xr.from>=rAdd(TODAY,-118))return {att};
+  const key=xr.from+'|'+xr.to, have=xrOld.key===key, failed=xrOld.errKey===key;
+  if(xrOld.busy!==key&&(xrOld.src!==DB||(!have&&!failed)))xrFetch(key);
+  return have?{att:xrOld.att}:{att:null,err:xrOld.busy!==key&&failed?xrOld.err:''};
+}
+async function xrFetch(key){
+  xrOld.busy=key;
+  const src=DB,[from,to]=key.split('|');
+  try{
+    const r=await api('GET',`/api/attendance/range?from=${from}&to=${to}`);
+    xrOld={key,att:r.att,src,busy:'',errKey:'',err:''};
+  }catch(e){xrOld={...xrOld,src,busy:'',errKey:key,err:e.message}}
+  if(tab==='reports'&&rptView==='csv')xrRefresh();
+}
+function xrCtx(){const C=rptCtx();C.att=xrAtt().att;Object.keys(C.rq).forEach(k=>{C.rq[k]=C.rq[k].filter(r=>r.status==='Approved')});return C}
+function xrRow(C,e,ds){
+  const s=dayState(C,e,ds);let day,hours='';
+  switch(s.k){
+    case 'hol':day='Holiday';hours=xrHours(s.rec);break;
+    case 'we':day='Weekend';hours=xrHours(s.rec);break;
+    case 'leave':day=s.req?RP.tl(s.req.type)+' Leave'+(s.req.half?' (half day)':''):'Leave';hours=xrHours(s.rec);break;
+    case 'wfh':day='WFH';hours=XR_WFH_HOURS.toFixed(2);break;
+    case 'pres':day='Working Day';hours=xrHours(s.rec);break;
+    case 'miss':day='Absent';break;
+    case 'nodata':day='No data';break;
+    default:day='Upcoming';
+  }
+  return [fmt(ds,{day:'2-digit',month:'short',year:'numeric'})+' '+fmt(ds,{weekday:'short'}),e.name,day,hours];
+}
+function xrRows(days,people,max){
+  const C=xrCtx(),out=[];
+  for(const e of people)for(const ds of days){out.push(xrRow(C,e,ds));if(max&&out.length>=max)return out}
+  return out;
+}
+function xrOutput(){
+  const days=xrDays();
+  if(!days)return `<div class="card"><div class="err" style="margin-top:0">Choose a start date and an end date, with the end on or after the start and no more than one year apart.</div></div>`;
+  const c=xrCounts(days),people=xrPicked(),total=days.length*people.length;
+  const A=xrAtt();
+  const preview=people.length&&A.att?xrRows(days,people,8):[];
+  return `<div class="kpis" style="grid-template-columns:repeat(3,1fr)"><div class="kpi g"><small>Working days</small><b>${c.working}</b></div><div class="kpi"><small>Holidays</small><b style="color:var(--red)">${c.holiday}</b></div><div class="kpi"><small>Weekend days</small><b style="color:var(--mute)">${c.weekend}</b></div></div>
+  ${c.list.length?`<div class="card"><b style="font-size:14px">Holidays in this range</b>${c.list.map(h=>`<div class="kv"><span>${fmt(h.d,{weekday:'short',day:'numeric',month:'short',year:'numeric'})}</span><b>${esc(h.n)}${h.we?' (on a weekend)':''}</b></div>`).join('')}</div>`:''}
+  ${!A.att?(A.err?`<div class="card"><div class="err" style="margin-top:0">Couldn’t load attendance for these dates: ${esc(A.err)}</div></div>`:'<div class="card" style="color:var(--mute)">Loading attendance for these dates…</div>'):''}
+  ${!A.att?'':preview.length?`<div class="sec" style="margin-top:14px"><h2 style="font-size:16px">Preview</h2></div><div class="tablewrap"><table><tr><th>Date</th><th>Name</th><th>Day</th><th>Hours</th></tr>${preview.map(r=>`<tr>${r.map(v=>`<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</table></div>
+  <small style="color:var(--mute);display:block;margin-top:6px">Showing ${preview.length} of ${total} rows.</small>`:'<div class="empty">Choose at least one employee.</div>'}
+  <button class="btn" ${total&&A.att?'':'disabled style="opacity:.5"'} onclick="xrDownload()">Download CSV</button>`;
+}
+function xrRefresh(){const o=$('#xrOut');if(o)o.innerHTML=xrOutput();const n=$('#xrN');if(n)n.textContent=xrPicked().length}
+function xrSet(k,v){xr[k]=v;if(k==='team')render();else xrRefresh()}
+function xrPreset(k){
+  const t=P(TODAY);
+  if(k==='month'){xr.from=TODAY.slice(0,8)+'01';xr.to=TODAY}
+  else if(k==='last'){xr.from=iso(new Date(t.getFullYear(),t.getMonth()-1,1));xr.to=iso(new Date(t.getFullYear(),t.getMonth(),0))}
+  else{xr.from=rAdd(TODAY,k==='7'?-6:-29);xr.to=TODAY}
+  render();
+}
+function xrToggle(id,on){if(on)xr.skip.delete(id);else xr.skip.add(id);xrRefresh()}
+function xrAll(on){xrPool().forEach(e=>{if(on)xr.skip.delete(e.id);else xr.skip.add(e.id)});render()}
+function xrDownload(){
+  const days=xrDays(),people=xrPicked();
+  if(!days||!people.length)return toast('Choose the dates and at least one employee.');
+  if(!xrAtt().att)return toast('Attendance for these dates hasn’t loaded yet.');
+  if(days.length*people.length>40000)return toast('That is too many rows. Pick fewer people or a shorter range.');
+  const cell=v=>{v=String(v??'');if(/^[=+\-@\t\r]/.test(v))v="'"+v;return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};
+  const lines=[['Date','Name','Day','Hours'],...xrRows(days,people)].map(r=>r.map(cell).join(','));
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob(['﻿'+lines.join('\r\n')+'\r\n'],{type:'text/csv;charset=utf-8'}));
+  a.download=`attendance_report_${xr.from}_to_${xr.to}.csv`;
+  document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+  toast(`Downloaded: ${people.length} ${people.length===1?'employee':'employees'}, ${days.length} day${days.length===1?'':'s'}`);
+}
+function vCsvReport(){
+  const pool=xrPool();
+  return `<div class="cols"><div>
+  <div class="card"><div class="two"><div><label class="f" style="margin-top:0">Start date</label><input class="in" type="date" value="${xr.from}" onchange="xrSet('from',this.value)"></div><div><label class="f" style="margin-top:0">End date</label><input class="in" type="date" value="${xr.to}" onchange="xrSet('to',this.value)"></div></div>
+    <div class="xr-chips"><button class="xr-chip" onclick="xrPreset('month')">This month</button><button class="xr-chip" onclick="xrPreset('last')">Last month</button><button class="xr-chip" onclick="xrPreset('7')">Last 7 days</button><button class="xr-chip" onclick="xrPreset('30')">Last 30 days</button></div>
+    <label class="f">Team</label><select class="in" aria-label="Team" onchange="xrSet('team',this.value)"><option value="All">All teams</option>${teams.map(t=>`<option ${xr.team===t?'selected':''}>${esc(t)}</option>`).join('')}</select>
+    <label class="f">Employees <small style="color:var(--mute);font-weight:500">· <span id="xrN">${xrPicked().length}</span> selected</small></label>
+    <div class="xr-chips"><button class="xr-chip" onclick="xrAll(true)">Select all</button><button class="xr-chip" onclick="xrAll(false)">Clear</button></div>
+    <div class="xr-list">${pool.map(e=>`<label class="xr-row"><input type="checkbox" ${xr.skip.has(e.id)?'':'checked'} onchange="xrToggle('${esc(e.id)}',this.checked)"><span>${esc(e.name)}</span><small>${esc(e.team||'')}</small></label>`).join('')||'<div class="empty">No active employees in this team.</div>'}</div></div>
+  </div><div id="xrOut">${xrOutput()}</div></div>
+  <p style="color:var(--mute);font-size:12px;margin-top:8px">Columns: Date, Name, Day, Hours. Hours are check-out minus check-in in decimals (8.50 = 8 h 30 min). A work-from-home day counts as ${XR_WFH_HOURS} hours. Only approved leave and WFH requests are counted.</p>`;
 }
 
 /* =============== more (mobile) + shell =============== */

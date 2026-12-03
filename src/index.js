@@ -888,4 +888,18 @@ app.post('/api/attendance/imports/:id/delete', ...admin, async (c) => {
   return c.json({ ok: true, removed: owned.n });
 });
 
+/* ───────── admin: attendance for a chosen date range (read only, used by the CSV report) ─────────
+   /api/state only carries the last 120 days; this serves any period of up to a year. */
+app.get('/api/attendance/range', ...admin, async (c) => {
+  const from = c.req.query('from'), to = c.req.query('to');
+  if (!validDate(from) || !validDate(to) || to < from) throw bad('Choose a valid date range.');
+  if ((new Date(to) - new Date(from)) / 864e5 > 366) throw bad('Choose a range of one year or less.');
+  const rows = (await c.env.DB.prepare(
+    `SELECT e.emp_code, a.date, a.status, a.check_in, a.check_out FROM attendance a
+     JOIN employees e ON e.id = a.employee_id WHERE a.date >= ? AND a.date <= ?`).bind(from, to).all()).results;
+  const att = {};
+  rows.forEach((a) => { att[a.emp_code + '|' + a.date] = { s: a.status, in: a.check_in || '', out: a.check_out || '' }; });
+  return c.json({ att });
+});
+
 export default app;
