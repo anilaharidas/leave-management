@@ -436,7 +436,7 @@ app.post('/api/requests', requireUser, async (c) => {
   if (!me.manager_id) throw bad('No reporting manager is assigned to you. Ask HR.');
   const mgr = await db.prepare('SELECT id, is_active FROM employees WHERE id = ?').bind(me.manager_id).first();
   if (!mgr || !mgr.is_active) throw bad('Your reporting manager is inactive. Ask HR.');
-  const from = b.from, to = kind === 'wfh' ? b.from : b.to, half = kind === 'leave' && !!b.half;
+  const from = b.from, to = b.to || b.from, half = kind === 'leave' && !!b.half;
   if (!validDate(from) || !validDate(to)) throw bad('Please select valid date(s).');
   if (to < from) throw bad('End date cannot be before start date.');
   const yesterday = new Date(Date.now() - 864e5).toISOString().slice(0, 10);

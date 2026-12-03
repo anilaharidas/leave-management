@@ -954,13 +954,20 @@ function analyse(text,fileName){
 function loadText(text,name){pend=analyse(text,name);render();$('#view').scrollTo({top:0})}
 /* =============== biometric attendance report: read + match =============== */
 const REPORT_STATUS={'P':'present','P/2':'half_day','A':'absent','WO':'weekoff'};
-function repDate(s){const m=/^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(s).trim());if(!m)return null;const d=new Date(Date.UTC(+m[3],+m[2]-1,+m[1]));return d.getUTCFullYear()===+m[3]&&d.getUTCMonth()===+m[2]-1&&d.getUTCDate()===+m[1]?`${m[3]}-${m[2]}-${m[1]}`:null}
-const repTime=s=>{const t=String(s||'').trim();return /^([01]\d|2[0-3]):[0-5]\d$/.test(t)?t:''};
+function repDate(s){
+  const x=String(s).trim();let d,m,y,k;
+  if(k=/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})$/.exec(x)){d=+k[1];m=+k[2];y=+k[3]}          // 14/10/2026, 14-10-2026, 14.10.2026 (day first, as in the report)
+  else if(k=/^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(x)){y=+k[1];m=+k[2];d=+k[3]}                    // 2026-10-14
+  else return null;
+  const dt=new Date(Date.UTC(y,m-1,d));
+  return dt.getUTCFullYear()===y&&dt.getUTCMonth()===m-1&&dt.getUTCDate()===d?`${y}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`:null;
+}
+const repTime=s=>{const k=/^(\d{1,2}):([0-5]\d)(?::[0-5]\d)?$/.exec(String(s||'').trim());return k&&+k[1]<24?String(k[1]).padStart(2,'0')+':'+k[2]:''};
 /* rows: array of arrays of strings, exactly as in the sheet */
 function isReport(rows){return rows.slice(0,12).some(r=>String(r[0]||'').trim()==='Empcode')||rows.slice(0,3).some(r=>/periodic report/i.test(String(r[0]||'')))}
 function parseReport(rows,fileName){
   const out={company:String((rows[1]||[])[0]||'').trim(),from:null,to:null,generated:null,people:[],problems:[]};
-  const per=/(\d{2}\/\d{2}\/\d{4})\s*To\s*(\d{2}\/\d{2}\/\d{4})/i.exec(rows.slice(0,3).map(r=>r.join(' ')).join(' '));
+  const per=/(\d{1,2}[\/.-]\d{1,2}[\/.-]\d{4})\s*To\s*(\d{1,2}[\/.-]\d{1,2}[\/.-]\d{4})/i.exec(rows.slice(0,3).map(r=>r.join(' ')).join(' '));
   if(per){out.from=repDate(per[1]);out.to=repDate(per[2])}
   const fm=/(\d{2})(\d{2})(\d{4})(\d{6})/.exec(String(fileName||''));       // e.g. periodicdatewise14102026134959.xls -> 14 Oct 2026
   if(fm)out.generated=repDate(`${fm[1]}/${fm[2]}/${fm[3]}`);
@@ -1010,11 +1017,15 @@ function suggestMatches(people,emps){
 
 /* ---- upload + review UI for the biometric report ---- */
 function csvRows(text){
+  text=String(text).replace(/^\uFEFF/,'');
+  // Excel in some regions saves CSV with ; or tabs instead of commas: use whichever appears most in the first lines
+  const head=text.split(/\r\n|\n|\r/).slice(0,15).join('\n'), cnt=c=>head.split(c).length-1;
+  const D=[',',';','\t'].map(c=>[c,cnt(c)]).sort((a,b)=>b[1]-a[1])[0][0];
   const rows=[];let row=[],cur='',q=false;
   for(let i=0;i<text.length;i++){const ch=text[i];
     if(q){if(ch==='"'){if(text[i+1]==='"'){cur+='"';i++}else q=false}else cur+=ch}
     else if(ch==='"')q=true;
-    else if(ch===','){row.push(cur);cur=''}
+    else if(ch===D){row.push(cur);cur=''}
     else if(ch==='\n'||ch==='\r'){if(ch==='\r'&&text[i+1]==='\n')i++;row.push(cur);rows.push(row);row=[];cur=''}
     else cur+=ch}
   if(cur!==''||row.length){row.push(cur);rows.push(row)}
@@ -1034,8 +1045,9 @@ async function pickFile(f){
       return openReport(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,raw:false,defval:''}),f.name);
     }
     const text=await f.text();
-    if(/Empcode/.test(text.slice(0,3000))&&/INTime/i.test(text.slice(0,3000)))return openReport(csvRows(text),f.name);
-    loadText(text,f.name);
+    const rows=csvRows(text);
+    if(isReport(rows))return openReport(rows,f.name);      // the biometric report saved as CSV
+    loadText(text,f.name);                                  // otherwise the simple template: emp_code,date,status,check_in,check_out
   }catch(e){toast(e.message||'Couldn’t read that file.')}
 }
 function openReport(rows,name){

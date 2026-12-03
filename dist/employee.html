@@ -619,19 +619,19 @@ function vHome(){
 
 function vApply(){
   const isL=frm.kind==='leave', mg=manager();
-  const days=frm.from&&frm.to&&frm.to>=frm.from?workdays(frm.from,frm.to,frm.half):0;
+  const days=frm.from&&frm.to&&frm.to>=frm.from?workdays(frm.from,frm.to,isL&&frm.half):0;
   const sh=shownTypes();
   if(isL&&sh.length&&!sh.some(([k])=>k===frm.type))frm.type=sh[0][0];
   return `<header class="top"><div class="t"><small>New request</small><h1>Apply</h1></div></header>
-  <div class="seg"><button class="${isL?'on':''}" onclick="frm.kind='leave';frm.err='';render()">Leave</button><button class="${!isL?'on':''}" onclick="frm.kind='wfh';frm.err='';frm.to=frm.from;render()">Work from home</button></div>
+  <div class="seg"><button class="${isL?'on':''}" onclick="frm.kind='leave';frm.err='';render()">Leave</button><button class="${!isL?'on':''}" onclick="frm.kind='wfh';frm.err='';render()">Work from home</button></div>
   ${isL?`<label class="f" style="margin-top:0">Leave type</label>
     <div class="types">${sh.length?sh.map(([k,v])=>`<button class="type ${frm.type===k?'on':''}" onclick="frm.type='${k}';render()"><b>${esc(v.label)}</b></button>`).join(''):'<div class="warnbox" style="grid-column:1/-1">No leave types are set up for you yet. Please ask HR.</div>'}</div>`:''}
-  <div class="${isL?'two':''}">
-    <div><label class="f">${isL?'From':'Date'}</label><input class="in" type="date" id="from" value="${frm.from}" min="${TODAY}" onchange="frm.from=this.value;if(frm.to<frm.from||!${isL})frm.to=frm.from;render()"></div>
-    ${isL?`<div><label class="f">To</label><input class="in" type="date" id="to" value="${frm.to}" min="${frm.from}" onchange="frm.to=this.value;render()"></div>`:''}
+  <div class="two">
+    <div><label class="f">From</label><input class="in" type="date" id="from" value="${frm.from}" min="${TODAY}" onchange="frm.from=this.value;if(frm.to<frm.from)frm.to=frm.from;render()"></div>
+    <div><label class="f">To</label><input class="in" type="date" id="to" value="${frm.to}" min="${frm.from}" onchange="frm.to=this.value;render()"></div>
   </div>
   ${isL?`<div class="toggle"><div><b style="font-size:14px">Half day</b><br><small style="color:var(--mute)">Counts as 0.5 day per working day</small></div><button class="sw ${frm.half?'on':''}" onclick="frm.half=!frm.half;render()"></button></div>`:''}
-  ${isL?`<div class="sum">Working days: <b>${days}</b><br><small style="color:var(--mute)">Weekends and company holidays are not counted.</small></div>`:''}
+  <div class="sum">Working days: <b>${days}</b><br><small style="color:var(--mute)">Weekends and company holidays are not counted.</small></div>
   <label class="f">Reason</label>
   <textarea class="in" id="reason" placeholder="${isL?'Briefly describe the reason':'Why do you need to work from home?'}" oninput="frm.reason=this.value">${esc(frm.reason)}</textarea>
   ${mg?`<div class="mgr"><div class="avatar">${ini(mg.name)}</div><div>Goes to <b>${esc(mg.name)}</b><br><span style="color:var(--mute)">${esc(mg.desig||'Manager')} · your reporting manager</span></div></div>`
@@ -643,8 +643,8 @@ function vApply(){
 async function submitReq(){
   const r=frm, isL=r.kind==='leave', mg=manager();
   if(!mg) return fail('No reporting manager is assigned to you.');
-  if(!r.from||(isL&&!r.to)) return fail('Please select the date(s).');
-  const to=isL?r.to:r.from;
+  if(!r.from||!r.to) return fail('Please select the date(s).');
+  const to=r.to;
   if(to<r.from) return fail('End date cannot be before start date.');
   if(!r.reason.trim()) return fail('Please add a reason.');
   try{
